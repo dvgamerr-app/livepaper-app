@@ -3,12 +3,16 @@
 package wallpaper
 
 import (
+	"bufio"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/Microsoft/go-winio"
 )
+
+const mpvIPCTimeout = 300 * time.Millisecond
 
 // mpvPipeName returns the named-pipe path used for an mpv instance bound to a
 // given desktop window handle.
@@ -16,50 +20,65 @@ func mpvPipeName(hwnd uintptr) string {
 	return `\\.\pipe\livepaper-mpv-` + strconv.FormatUint(uint64(hwnd), 10)
 }
 
-// sendMpvAll dispatches a single JSON IPC command line to every mpv instance in
-// the current session. Failures are ignored — an instance may still be starting
-// up or already gone.
-func sendMpvAll(command string) {
-	sessionMu.Lock()
-	pipes := make([]string, len(sessionPipes))
-	copy(pipes, sessionPipes)
-	sessionMu.Unlock()
-
-	for _, p := range pipes {
-		go sendMpvOne(p, command)
-	}
-}
-
-func sendMpvOne(pipe, command string) {
-	timeout := 300 * time.Millisecond
+// sendMpv sends one JSON IPC command line and returns mpv's reply to it. An
+// error means mpv did not take the command, e.g. because it is still starting.
+func sendMpv(pipe, command string) (string, error) {
+	timeout := mpvIPCTimeout
 	conn, err := winio.DialPipe(pipe, &timeout)
 	if err != nil {
-		return
+		return "", err
 	}
 	defer conn.Close()
-	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
-	_, _ = conn.Write([]byte(command + "\n"))
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if _, err := conn.Write([]byte(command + "\n")); err != nil {
+		return "", err
+	}
+	// mpv also broadcasts events on this pipe; the reply is the line carrying
+	// an "error" field ("success" when it worked).
+	sc := bufio.NewScanner(conn)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.Contains(line, `"error":`) {
+			continue
+		}
+		if !strings.Contains(line, `"error":"success"`) {
+			return line, fmt.Errorf("mpv rejected %s: %s", command, line)
+		}
+		return line, nil
+	}
+	if err := sc.Err(); err != nil {
+		return "", err
+	}
+	return "", fmt.Errorf("mpv closed the pipe without a reply")
 }
 
-// PauseVideoWallpapers pauses or resumes all running video wallpapers.
-func PauseVideoWallpapers(paused bool) {
-	sendMpvAll(fmt.Sprintf(`{"command":["set_property","pause",%t]}`, paused))
+// mpvHasPicture reports whether mpv opened its video output and can draw.
+func mpvHasPicture(pipe string) bool {
+	reply, err := sendMpv(pipe, `{"command":["get_property","vo-configured"]}`)
+	return err == nil && strings.Contains(reply, `"data":true`)
 }
 
-// SetVideoSpeed sets the playback speed multiplier on all running video
-// wallpapers (1.0 = normal). Used by the "reduce motion on focus" setting.
-func SetVideoSpeed(speed float64) {
+// SetPaused pauses or resumes this wallpaper's playback.
+func (p *VideoPlayer) SetPaused(paused bool) error {
+	_, err := sendMpv(p.pipe, fmt.Sprintf(`{"command":["set_property","pause",%t]}`, paused))
+	return err
+}
+
+// SetSpeed sets the playback speed multiplier (1.0 = normal). Used by the
+// "reduce motion on focus" setting.
+func (p *VideoPlayer) SetSpeed(speed float64) error {
 	if speed <= 0 {
 		speed = 1
 	}
-	sendMpvAll(fmt.Sprintf(`{"command":["set_property","speed",%s]}`,
+	_, err := sendMpv(p.pipe, fmt.Sprintf(`{"command":["set_property","speed",%s]}`,
 		strconv.FormatFloat(speed, 'f', 2, 64)))
+	return err
 }
 
-// HasActiveVideoWallpapers reports whether any video wallpaper is currently
-// running, so callers can skip IPC work when nothing is playing.
-func HasActiveVideoWallpapers() bool {
+// VideoPlayers returns the video wallpapers of the current session, including
+// suspended ones.
+func VideoPlayers() []*VideoPlayer {
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
-	return len(sessionPipes) > 0
+	return append([]*VideoPlayer(nil), sessionPlayers...)
 }

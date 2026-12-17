@@ -50,6 +50,7 @@ var shellClasses = map[string]bool{
 	"Shell_TrayWnd":                true,
 	"Windows.UI.Core.CoreWindow":   true,
 	"XamlExplorerHostIslandWindow": true,
+	"LivepaperWindow":              true, // our wallpaper takes the foreground when created
 }
 
 func foregroundClass() (uintptr, string) {
@@ -109,21 +110,25 @@ func batterySaverOn() bool {
 
 // ── Combined power / focus state ────────────────────────────────────────────
 
-var (
-	powerMu      sync.Mutex
-	manualPause  bool
-	appliedPause bool
-	appliedSpeed = 1.0
-	stateApplied bool
-)
+// suspendAfter is how long a wallpaper must stay covered before its mpv process
+// is ended to give back RAM and VRAM. Shorter covers only pause it, so switching
+// between windows does not restart mpv every time.
+const suspendAfter = 30 * time.Second
 
-// resetPowerState forgets the last pushed playback state so the next watcher
-// tick re-sends it, e.g. after new mpv processes were spawned.
-func resetPowerState() {
-	powerMu.Lock()
-	stateApplied = false
-	powerMu.Unlock()
+// playerState is what the watcher last pushed to one video wallpaper.
+type playerState struct {
+	starts       int // mpv launch the values below were sent to; 0 = none yet
+	paused       bool
+	speed        float64
+	coveredSince time.Time // zero while the wallpaper is visible
+	suspended    bool
 }
+
+var (
+	powerMu     sync.Mutex
+	manualPause bool
+	playback    = map[*wp.VideoPlayer]*playerState{}
+)
 
 // toggleManualPause flips the manual (hotkey-driven) pause flag and returns the
 // new value.
@@ -137,49 +142,94 @@ func toggleManualPause() bool {
 }
 
 // applyPowerState computes the desired playback state from the current settings
-// plus live system signals and pushes it to the running video wallpapers,
-// sending IPC only when the state actually changes.
+// plus live system signals and pushes it to each video wallpaper, sending IPC
+// only when that wallpaper's state actually changes.
 func applyPowerState() {
-	if !wp.HasActiveVideoWallpapers() {
-		return
-	}
-	s := getSettings()
-
-	powerMu.Lock()
-	pause := manualPause
-	powerMu.Unlock()
-
-	if s.PauseOnGame && foregroundFullscreen() {
-		pause = true
-	}
-	if s.PauseOnBattery && batterySaverOn() {
-		pause = true
-	}
-
-	speed := 1.0
-	if !pause && s.ReduceMotionOnFocus && foregroundHasApp() {
-		speed = 0.6
-	}
-
 	powerMu.Lock()
 	defer powerMu.Unlock()
-	if !stateApplied || pause != appliedPause {
-		wp.PauseVideoWallpapers(pause)
-		appliedPause = pause
-		appliedSpeed = -1 // force speed re-apply after a pause transition
+
+	players := wp.VideoPlayers()
+	active := make(map[*wp.VideoPlayer]*playerState, len(players))
+	for _, p := range players {
+		if active[p] = playback[p]; active[p] == nil {
+			active[p] = &playerState{}
+		}
 	}
-	if !pause && speed != appliedSpeed {
-		wp.SetVideoSpeed(speed)
-		appliedSpeed = speed
+	playback = active
+	if len(players) == 0 {
+		return
 	}
-	stateApplied = true
+
+	s := getSettings()
+	pauseAll := manualPause ||
+		(s.PauseOnGame && foregroundFullscreen()) ||
+		(s.PauseOnBattery && batterySaverOn())
+	speed := 1.0
+	if s.ReduceMotionOnFocus && foregroundHasApp() {
+		speed = 0.6
+	}
+	var windows wp.WindowRects
+	if s.PauseWhenCovered {
+		windows = wp.OpaqueWindows()
+	}
+
+	now := time.Now()
+	for p, st := range playback {
+		covered := p.HiddenBy(windows)
+		suspend := st.trackCover(covered, now)
+		if suspend != st.suspended {
+			if suspend {
+				p.Suspend()
+			} else {
+				p.Resume()
+			}
+			st.suspended = suspend
+		}
+		if !suspend {
+			st.push(p, pauseAll || covered, speed)
+		}
+	}
 }
 
-// startPowerFocusWatcher polls system state once per second and keeps the video
-// wallpapers' playback state in sync with the game / battery / focus settings.
+// trackCover records whether the wallpaper is covered and reports whether it
+// has been covered long enough to suspend.
+func (st *playerState) trackCover(covered bool, now time.Time) bool {
+	if !covered {
+		st.coveredSince = time.Time{}
+		return false
+	}
+	if st.coveredSince.IsZero() {
+		st.coveredSince = now
+	}
+	return now.Sub(st.coveredSince) >= suspendAfter
+}
+
+// push sends pause and speed to mpv when they differ from what that process
+// already has. A failed send (mpv still starting) is retried on the next tick.
+func (st *playerState) push(p *wp.VideoPlayer, pause bool, speed float64) {
+	starts := p.Starts()
+	if starts == 0 {
+		return
+	}
+	if starts != st.starts {
+		// A fresh mpv process plays at normal speed.
+		st.paused, st.speed = false, 1
+		st.starts = starts
+	}
+	if pause != st.paused && p.SetPaused(pause) == nil {
+		st.paused = pause
+	}
+	if !pause && speed != st.speed && p.SetSpeed(speed) == nil {
+		st.speed = speed
+	}
+}
+
+// startPowerFocusWatcher polls system state and keeps the video wallpapers'
+// playback in sync with the game / battery / focus / covered settings. The
+// interval bounds how long an uncovered wallpaper stays frozen.
 func startPowerFocusWatcher() {
 	go func() {
-		ticker := time.NewTicker(time.Second)
+		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
 		for range ticker.C {
 			applyPowerState()

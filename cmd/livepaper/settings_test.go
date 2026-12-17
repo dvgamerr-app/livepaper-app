@@ -40,6 +40,9 @@ func TestDefaultSettings(t *testing.T) {
 	if !s.PauseOnBattery {
 		t.Error("PauseOnBattery should be true")
 	}
+	if !s.PauseWhenCovered {
+		t.Error("PauseWhenCovered should be true")
+	}
 	if s.LaunchAtLogin {
 		t.Error("LaunchAtLogin should be false")
 	}

@@ -78,38 +78,11 @@ func TestSetExtraMpvArgs(t *testing.T) {
 	}
 }
 
-func TestHasActiveVideoWallpapers_Empty(t *testing.T) {
-	sessionMu.Lock()
-	sessionPipes = nil
-	sessionMu.Unlock()
-
-	if HasActiveVideoWallpapers() {
-		t.Error("HasActiveVideoWallpapers() = true with empty pipes, want false")
-	}
-}
-
-func TestHasActiveVideoWallpapers_WithPipes(t *testing.T) {
-	sessionMu.Lock()
-	sessionPipes = []string{`\\.\pipe\livepaper-mpv-12345`}
-	sessionMu.Unlock()
-	t.Cleanup(func() {
-		sessionMu.Lock()
-		sessionPipes = nil
-		sessionMu.Unlock()
-	})
-
-	if !HasActiveVideoWallpapers() {
-		t.Error("HasActiveVideoWallpapers() = false with active pipes, want true")
-	}
-}
-
 func TestStopVideoWallpapers_Empty(t *testing.T) {
 	// Ensure no panic when session is already empty.
 	sessionMu.Lock()
 	sessionStop = nil
-	sessionCmds = nil
-	sessionHwnds = nil
-	sessionPipes = nil
+	sessionPlayers = nil
 	sessionMu.Unlock()
 
 	StopVideoWallpapers() // must not panic or deadlock
@@ -119,22 +92,13 @@ func TestStopVideoWallpapers_ClearsState(t *testing.T) {
 	stop := make(chan struct{})
 	sessionMu.Lock()
 	sessionStop = stop
-	sessionPipes = []string{`\\.\pipe\livepaper-mpv-1`}
-	sessionHwnds = nil // no actual windows to post WM_CLOSE to
+	sessionPlayers = []*VideoPlayer{{}} // no process and no window
 	sessionMu.Unlock()
 
 	StopVideoWallpapers()
 
-	sessionMu.Lock()
-	pipes := sessionPipes
-	cmds := sessionCmds
-	sessionMu.Unlock()
-
-	if len(pipes) != 0 {
-		t.Errorf("sessionPipes after Stop = %v, want empty", pipes)
-	}
-	if len(cmds) != 0 {
-		t.Errorf("sessionCmds after Stop = %v, want empty", cmds)
+	if players := VideoPlayers(); len(players) != 0 {
+		t.Errorf("players after Stop = %v, want empty", players)
 	}
 	// The stop channel must have been closed.
 	select {
@@ -155,22 +119,18 @@ func TestStopSession_WithRunningProcess(t *testing.T) {
 	stop := make(chan struct{})
 	sessionMu.Lock()
 	sessionStop = stop
-	sessionCmds = []*exec.Cmd{cmd}
-	sessionHwnds = nil
-	sessionPipes = nil
+	sessionPlayers = []*VideoPlayer{{cmd: cmd}}
 	sessionMu.Unlock()
 
 	StopVideoWallpapers()
 
-	sessionMu.Lock()
-	remaining := len(sessionCmds)
-	sessionMu.Unlock()
-
-	if remaining != 0 {
-		t.Errorf("sessionCmds after StopVideoWallpapers = %d, want 0", remaining)
+	if n := len(VideoPlayers()); n != 0 {
+		t.Errorf("players after StopVideoWallpapers = %d, want 0", n)
 	}
-	// cmd.Wait cleans up; ignore error since we killed it.
-	_ = cmd.Wait()
+	// Wait returns promptly, with an error, only because the process was killed.
+	if err := cmd.Wait(); err == nil {
+		t.Error("mpv process was not killed")
+	}
 }
 
 // TestStopSession_WithDummyHwnd exercises the postMessageW loop in stopSession.
@@ -179,9 +139,7 @@ func TestStopSession_WithRunningProcess(t *testing.T) {
 func TestStopSession_WithDummyHwnd(t *testing.T) {
 	sessionMu.Lock()
 	sessionStop = nil
-	sessionCmds = nil
-	sessionPipes = nil
-	sessionHwnds = []uintptr{1} // invalid hwnd – PostMessage returns FALSE, ignored
+	sessionPlayers = []*VideoPlayer{{hwnd: 1}} // invalid hwnd – PostMessage returns FALSE, ignored
 	sessionMu.Unlock()
 
 	StopVideoWallpapers() // must not panic

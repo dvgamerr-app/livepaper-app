@@ -22,6 +22,7 @@ var (
 	dispatchMessageW            = user32.NewProc("DispatchMessageW")
 	getMessageW                 = user32.NewProc("GetMessageW")
 	showWindowW                 = user32.NewProc("ShowWindow")
+	showWindowAsync             = user32.NewProc("ShowWindowAsync")
 	validateRectW               = user32.NewProc("ValidateRect")
 	getWindowLongPtrW           = user32.NewProc("GetWindowLongPtrW")
 	setWindowLongPtrW           = user32.NewProc("SetWindowLongPtrW")
@@ -32,4 +33,14 @@ var (
 	getModuleHandleW   = kernel32.NewProc("GetModuleHandleW")
 	postMessageW       = user32.NewProc("PostMessageW")
 	sendNotifyMessageW = user32.NewProc("SendNotifyMessageW")
+
+	enumWindows                = user32.NewProc("EnumWindows")
+	isWindowVisible            = user32.NewProc("IsWindowVisible")
+	isIconic                   = user32.NewProc("IsIconic")
+	getClassNameW              = user32.NewProc("GetClassNameW")
+	getLayeredWindowAttributes = user32.NewProc("GetLayeredWindowAttributes")
+	monitorFromRect            = user32.NewProc("MonitorFromRect")
+
+	dwmapi                = windows.NewLazySystemDLL("dwmapi.dll")
+	dwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 )

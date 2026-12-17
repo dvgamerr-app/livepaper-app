@@ -17,6 +17,7 @@ type Settings struct {
 	GPUAdapter          string `json:"gpuAdapter"`
 	PauseOnGame         bool   `json:"pauseOnGame"`
 	PauseOnBattery      bool   `json:"pauseOnBattery"`
+	PauseWhenCovered    bool   `json:"pauseWhenCovered"`
 	ReduceMotionOnFocus bool   `json:"reduceMotionOnFocus"`
 	WindowTheme         string `json:"windowTheme"` // mica | acrylic | solid
 
@@ -44,6 +45,7 @@ func defaultSettings() Settings {
 		GPUAdapter:          "",
 		PauseOnGame:         true,
 		PauseOnBattery:      true,
+		PauseWhenCovered:    true,
 		ReduceMotionOnFocus: false,
 		WindowTheme:         "mica",
 		LaunchAtLogin:       false,
