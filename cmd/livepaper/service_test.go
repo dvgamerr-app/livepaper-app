@@ -277,6 +277,47 @@ func TestEncoderArgs_GPUOnNoHWEncoder(t *testing.T) {
 	}
 }
 
+func TestEncodeAttempts(t *testing.T) {
+	encOnce.Do(func() {})
+	orig := encSet
+	t.Cleanup(func() {
+		encSet = orig
+		settingsMu.Lock()
+		currentSettings = defaultSettings()
+		settingsMu.Unlock()
+	})
+
+	tests := []struct {
+		name string
+		gpu  bool
+		enc  string
+		want []string
+	}{
+		{"nvidia", true, "h264_nvenc", []string{"hevc_nvenc", "h264_nvenc", "libx264"}},
+		{"intel", true, "h264_qsv", []string{"hevc_qsv", "h264_qsv", "libx264"}},
+		{"amd", true, "h264_amf", []string{"hevc_amf", "h264_amf", "libx264"}},
+		{"no hardware encoder", true, "", []string{"libx264"}},
+		{"GPU acceleration off", false, "h264_nvenc", []string{"libx264"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			encSet = map[string]bool{tt.enc: true}
+			settingsMu.Lock()
+			currentSettings = defaultSettings()
+			currentSettings.GPUAcceleration = tt.gpu
+			settingsMu.Unlock()
+
+			var got []string
+			for _, a := range encodeAttempts() {
+				got = append(got, a[1])
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("encodeAttempts() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // ---------- mpvArgsFromSettings ----------
 
 func TestMpvArgsFromSettings_GPUAccelOn(t *testing.T) {

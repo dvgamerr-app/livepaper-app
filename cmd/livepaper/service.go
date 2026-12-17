@@ -120,6 +120,37 @@ func pickHWEncoder(adapter string) string {
 	return ""
 }
 
+// hevcEncoderArgs returns the HEVC counterpart of a hardware H.264 encoder, or
+// nil for CPU encodes. HEVC more than halves the GPU video-decode work of
+// playing the wallpaper, but decoding it without hardware costs far more CPU, so
+// it is only used on machines whose GPU can also encode it.
+func hevcEncoderArgs(h264 []string) []string {
+	var args []string
+	switch h264[1] {
+	case "h264_nvenc":
+		args = []string{"-c:v", "hevc_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "25", "-b:v", "0"}
+	case "h264_qsv":
+		args = []string{"-c:v", "hevc_qsv", "-global_quality", "25"}
+	case "h264_amf":
+		args = []string{"-c:v", "hevc_amf", "-quality", "balanced", "-rc", "cqp", "-qp_i", "25", "-qp_p", "25"}
+	default:
+		return nil
+	}
+	// 8-bit 4:2:0 is what every HEVC hardware decoder supports.
+	return append(args, "-pix_fmt", "nv12", "-tag:v", "hvc1")
+}
+
+// encodeAttempts lists encoder arguments in the order to try them: hardware
+// HEVC, hardware H.264, then the CPU.
+func encodeAttempts() [][]string {
+	cpu := []string{"-c:v", "libx264", "-crf", "23", "-preset", "fast"}
+	h264 := encoderArgs()
+	if h264[1] == cpu[1] {
+		return [][]string{cpu}
+	}
+	return [][]string{hevcEncoderArgs(h264), h264, cpu}
+}
+
 // encoderArgs returns the ffmpeg -c:v arguments honoring the GPU-acceleration
 // setting, falling back to CPU libx264 when hardware encode is off or absent.
 func encoderArgs() []string {
@@ -573,15 +604,10 @@ func (s *AppService) GetAnimatedThumbnail(filePath string) string {
 
 // runEncode transcodes filePath to out with the configured encoder, reporting
 // progress events. A hardware encoder that ffmpeg lists but this machine cannot
-// use (no matching GPU/driver) fails at runtime, so retry once on the CPU.
+// use (no matching GPU/driver) fails at runtime, so fall back to the next one.
 func (s *AppService) runEncode(filePath, out string, durationUs int64, vf string, tail []string) error {
-	cpu := []string{"-c:v", "libx264", "-crf", "23", "-preset", "fast"}
-	attempts := [][]string{encoderArgs()}
-	if strings.Join(attempts[0], " ") != strings.Join(cpu, " ") {
-		attempts = append(attempts, cpu)
-	}
 	var err error
-	for _, enc := range attempts {
+	for _, enc := range encodeAttempts() {
 		ffArgs := append([]string{"-i", filePath, "-vf", vf}, enc...)
 		ffArgs = append(ffArgs, tail...)
 		ffArgs = append(ffArgs, "-progress", "pipe:1", "-nostats", "-y", out)
@@ -642,7 +668,8 @@ func (s *AppService) PreprocessVideo(filePath string, w, h int) (string, error) 
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return "", err
 	}
-	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d.mp4", cacheKey(filePath), w, h))
+	// "_v2" keeps H.264 files cached by older versions from being reused.
+	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d_v2.mp4", cacheKey(filePath), w, h))
 
 	if _, err := os.Stat(out); err == nil {
 		if wp.IsPlayableVideo(out) {
@@ -681,7 +708,7 @@ func (s *AppService) preprocessGIF(filePath string) (string, error) {
 		return "", err
 	}
 
-	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d_gif.mp4", cacheKey(filePath), cfg.Width, cfg.Height))
+	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d_gif_v2.mp4", cacheKey(filePath), cfg.Width, cfg.Height))
 
 	if _, err := os.Stat(out); err == nil {
 		if wp.IsPlayableVideo(out) {
@@ -860,9 +887,6 @@ func (s *AppService) ApplyWallpapers(assignments []WallpaperAssignment) error {
 
 	if len(vTargets) > 0 {
 		wp.SetExtraMpvArgs(mpvArgsFromSettings())
-		// New mpv processes start unpaused; make the power watcher push the
-		// current pause/speed state to them on its next tick.
-		resetPowerState()
 		go func() {
 			if err := wp.RunVideoWallpapers(vTargets); err != nil {
 				log.Printf("video wallpapers: %v", err)
