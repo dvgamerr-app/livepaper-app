@@ -57,17 +57,20 @@ function Test-Bundled([string[]]$names) {
 }
 
 function Get-GitHubAsset([string]$repo, [string]$assetRegex) {
-    $api = "https://api.github.com/repos/$repo/releases/latest"
+    # Not /releases/latest: BtbN's "latest" can be a rolling release whose asset
+    # names carry no commit, so take the newest release that has a match.
+    $api = "https://api.github.com/repos/$repo/releases?per_page=10"
     $headers = @{ 'User-Agent' = 'livepaper-bundler/1.0' }
     # CI passes GITHUB_TOKEN to avoid the anonymous API rate limit; it is only
     # sent to api.github.com, never to the asset download host.
     if ($env:GITHUB_TOKEN) { $headers['Authorization'] = "Bearer $env:GITHUB_TOKEN" }
-    $release = Invoke-RestMethod -Uri $api -Headers $headers
-    $asset = $release.assets | Where-Object { $_.name -match $assetRegex } | Select-Object -First 1
-    if (-not $asset) {
-        throw "No asset matching '$assetRegex' found in $repo latest release"
+    $releases = Invoke-RestMethod -Uri $api -Headers $headers
+    foreach ($release in $releases) {
+        if ($release.prerelease) { continue }
+        $asset = $release.assets | Where-Object { $_.name -match $assetRegex } | Select-Object -First 1
+        if ($asset) { return $asset }
     }
-    return $asset
+    throw "No asset matching '$assetRegex' found in the 10 newest releases of $repo"
 }
 
 function Save-GitHubAsset($asset, [string]$outFile) {

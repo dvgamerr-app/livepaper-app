@@ -209,6 +209,7 @@ HEVC ใช้เฉพาะเมื่อ hardware encoder สร้างไ
 
 ### Local Agent Environment
 
+- `bundle-media-tools.ps1` เคยใช้ `/releases/latest` แล้ว release v1.1 ล้ม เพราะ "latest" ของ BtbN/FFmpeg-Builds สลับเป็น rolling release ที่ชื่อไฟล์ไม่มี commit (`ffmpeg-master-latest-*`); ต้องไล่หา release ใหม่สุดที่มีไฟล์ตรง pattern แทน
 - ตาราง Markdown ที่มีสระ/วรรณยุกต์ไทยผ่าน `bun run format` แต่ตก `qlty check` (หรือกลับกัน) เพราะ prettier บน Bun กับ Node นับความกว้างไม่เท่ากัน; ใส่ `<!-- prettier-ignore -->` เหนือตาราง
 - ใช้ PowerShell-native shell flow ใน repo นี้ทำให้เจอ quoting/error ง่ายโดยไม่จำเป็น
 - เรียก `nu.exe` หรือ `pwsh.exe` โดยไม่ quote path จะพังที่ `C:\\Program`
