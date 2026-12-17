@@ -3,9 +3,9 @@
 package wallpaper
 
 import (
+	"bufio"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/Microsoft/go-winio"
 )
@@ -26,113 +26,69 @@ func TestMpvPipeName(t *testing.T) {
 	}
 }
 
-func TestHasActiveVideoWallpapers(t *testing.T) {
-	// Already tested in video_test.go; provide a brief sanity check here too.
-	sessionMu.Lock()
-	sessionPipes = nil
-	sessionMu.Unlock()
-	if HasActiveVideoWallpapers() {
-		t.Error("HasActiveVideoWallpapers() = true with no pipes")
-	}
-
-	sessionMu.Lock()
-	sessionPipes = []string{`\\.\pipe\livepaper-mpv-9999`}
-	sessionMu.Unlock()
-	t.Cleanup(func() {
-		sessionMu.Lock()
-		sessionPipes = nil
-		sessionMu.Unlock()
-	})
-	if !HasActiveVideoWallpapers() {
-		t.Error("HasActiveVideoWallpapers() = false with one pipe")
-	}
-}
-
-func TestPauseVideoWallpapers_NoPipes(t *testing.T) {
-	sessionMu.Lock()
-	sessionPipes = nil
-	sessionMu.Unlock()
-
-	// With no active pipes, sendMpvAll is a no-op — must not panic.
-	PauseVideoWallpapers(true)
-	PauseVideoWallpapers(false)
-}
-
-func TestSetVideoSpeed_Normal(t *testing.T) {
-	sessionMu.Lock()
-	sessionPipes = nil
-	sessionMu.Unlock()
-
-	// With no active pipes, sendMpvAll is a no-op — must not panic.
-	SetVideoSpeed(0.5)
-	SetVideoSpeed(1.0)
-	SetVideoSpeed(2.0)
-}
-
-func TestSetVideoSpeed_ZeroOrNegative(t *testing.T) {
-	// speed ≤ 0 should be clamped to 1 before the command is sent.
-	// We can't inspect the sent payload directly without a real pipe, so we
-	// just verify the call does not panic and modifies no global state.
-	sessionMu.Lock()
-	sessionPipes = nil
-	sessionMu.Unlock()
-
-	SetVideoSpeed(0)
-	SetVideoSpeed(-1)
-}
-
-// TestSendMpvOne_ConnectsAndWrites spins up a real named pipe server, calls
-// sendMpvOne, and checks that the data was received. This exercises the
-// successful code path inside sendMpvOne (conn.Write).
-func TestSendMpvOne_ConnectsAndWrites(t *testing.T) {
-	pipe := `\\.\pipe\livepaper-test-sendone`
-	received := make(chan string, 1)
-
-	// Start a pipe server in a goroutine.
+// serveMpv runs a fake mpv IPC server that answers every command with reply and
+// reports the command it received.
+func serveMpv(t *testing.T, pipe, reply string) <-chan string {
+	t.Helper()
 	ln, err := winio.ListenPipe(pipe, nil)
 	if err != nil {
 		t.Skipf("could not create test pipe: %v", err)
 	}
-	defer ln.Close()
-
+	t.Cleanup(func() { ln.Close() })
+	received := make(chan string, 1)
 	go func() {
 		conn, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer conn.Close()
-		buf := make([]byte, 256)
-		n, _ := conn.Read(buf)
-		received <- string(buf[:n])
+		line, _ := bufio.NewReader(conn).ReadString('\n')
+		received <- line
+		_, _ = conn.Write([]byte(reply))
 	}()
+	return received
+}
 
-	sendMpvOne(pipe, `{"command":["get_version"]}`)
+func TestSendMpv_SkipsEventsBeforeReply(t *testing.T) {
+	const reply = "{\"event\":\"playback-restart\"}\n{\"data\":true,\"request_id\":0,\"error\":\"success\"}\n"
+	pipe := `\\.\pipe\livepaper-test-reply`
+	received := serveMpv(t, pipe, reply)
 
-	select {
-	case msg := <-received:
-		if msg != `{"command":["get_version"]}`+"\n" {
-			t.Errorf("received %q, want command+newline", msg)
-		}
-	case <-time.After(2 * time.Second):
-		t.Error("timed out waiting for pipe message")
+	if !mpvHasPicture(pipe) {
+		t.Error("mpvHasPicture = false, want true")
+	}
+	want := `{"command":["get_property","vo-configured"]}` + "\n"
+	if got := <-received; got != want {
+		t.Errorf("received %q, want %q", got, want)
 	}
 }
 
-func TestSendMpvAll_CopiesPipes(t *testing.T) {
-	// Verify that sendMpvAll reads a snapshot of sessionPipes under the lock
-	// rather than holding the lock during I/O. We inject a pipe that does not
-	// exist so sendMpvOne will fail silently — no panic expected.
-	sessionMu.Lock()
-	sessionPipes = []string{`\\.\pipe\livepaper-test-nonexistent`}
-	sessionMu.Unlock()
-	t.Cleanup(func() {
-		sessionMu.Lock()
-		sessionPipes = nil
-		sessionMu.Unlock()
-	})
+func TestSendMpv_RejectedCommand(t *testing.T) {
+	pipe := `\\.\pipe\livepaper-test-rejected`
+	serveMpv(t, pipe, "{\"request_id\":0,\"error\":\"property unavailable\"}\n")
+	if err := (&VideoPlayer{pipe: pipe}).SetPaused(true); err == nil {
+		t.Error("SetPaused error = nil, want mpv's rejection")
+	}
+}
 
-	// Fire-and-forget: sendMpvAll spawns goroutines. The goroutines fail
-	// connecting to the nonexistent pipe and exit silently. No assertion needed
-	// beyond "no panic".
-	sendMpvAll(`{"command":["get_version"]}`)
+// The watcher retries on error, so a pipe that is not up yet must report one.
+func TestSetPausedAndSpeed_NoPipe(t *testing.T) {
+	p := &VideoPlayer{pipe: `\\.\pipe\livepaper-test-nonexistent`}
+	if p.SetPaused(true) == nil {
+		t.Error("SetPaused error = nil with no mpv running")
+	}
+	if p.SetSpeed(0.6) == nil {
+		t.Error("SetSpeed error = nil with no mpv running")
+	}
+}
+
+func TestSetSpeed_ClampsNonPositive(t *testing.T) {
+	pipe := `\\.\pipe\livepaper-test-speed`
+	received := serveMpv(t, pipe, "{\"request_id\":0,\"error\":\"success\"}\n")
+	if err := (&VideoPlayer{pipe: pipe}).SetSpeed(0); err != nil {
+		t.Fatalf("SetSpeed: %v", err)
+	}
+	if got, want := <-received, `{"command":["set_property","speed",1.00]}`+"\n"; got != want {
+		t.Errorf("received %q, want %q", got, want)
+	}
 }

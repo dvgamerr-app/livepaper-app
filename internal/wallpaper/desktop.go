@@ -23,7 +23,9 @@ const (
 	wmSysCommand                    = 0x0112
 	scMinimize              uintptr = 0xF020
 	hwndBottom              uintptr = 1
+	swHide                          = 0
 	swShow                          = 5
+	swShowNoActivate                = 8
 	csHredraw                       = 0x0002
 	csVredraw                       = 0x0001
 	idcArrow                        = 32512

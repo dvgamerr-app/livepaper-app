@@ -22,6 +22,8 @@
 |   |-- image.go
 |   |-- sys.go
 |   |-- desktop.go
+|   |-- occlusion.go
+|   |-- player.go
 |   `-- video.go
 |-- src/
 |   |-- pages/index.astro
@@ -86,4 +88,5 @@
 ## Related Docs
 
 - Deep wallpaper internals: `docs/wallpaper-internals.md`
+- Live wallpaper resource measurements: `docs/live-wallpaper-performance.md`
 - Human-facing usage and install guide: `README.md`

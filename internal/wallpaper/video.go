@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 // CacheKey returns a stable short hash used to name derived cache files
@@ -44,19 +43,17 @@ type VideoTarget struct {
 }
 
 // ── Session state ─────────────────────────────────────────────────────────────
-// Tracks the currently running mpv processes and desktop windows so that a new
+// Tracks the current video players (mpv process + desktop window) so that a new
 // call to RunVideoWallpapers can cleanly tear down the previous session before
 // starting a fresh one.
 
 const wmClose uintptr = 0x0010
 
 var (
-	sessionMu    sync.Mutex
-	sessionStop  chan struct{} // closed to signal spawnMpv goroutines to exit
-	sessionCmds  []*exec.Cmd   // running mpv processes
-	sessionHwnds []uintptr     // desktop windows to destroy on stop
-	sessionPipes []string      // mpv IPC pipe names for playback control
-	extraMpvArgs []string      // extra mpv flags from settings (GPU adapter, cache cap)
+	sessionMu      sync.Mutex
+	sessionStop    chan struct{}  // closed to signal player goroutines to exit
+	sessionPlayers []*VideoPlayer // one per monitor showing a video
+	extraMpvArgs   []string       // extra mpv flags from settings (GPU adapter, cache cap)
 )
 
 // SetExtraMpvArgs sets additional mpv command-line flags applied to every video
@@ -75,17 +72,11 @@ func stopSession() {
 		close(sessionStop)
 		sessionStop = nil
 	}
-	for _, c := range sessionCmds {
-		if c.Process != nil {
-			_ = c.Process.Kill()
-		}
+	for _, p := range sessionPlayers {
+		p.kill()
+		postMessageW.Call(p.hwnd, wmClose, 0, 0)
 	}
-	sessionCmds = nil
-	for _, h := range sessionHwnds {
-		postMessageW.Call(h, wmClose, 0, 0)
-	}
-	sessionHwnds = nil
-	sessionPipes = nil
+	sessionPlayers = nil
 }
 
 // ── Public API ────────────────────────────────────────────────────────────────
@@ -102,12 +93,12 @@ func RunVideoWallpapers(targets []VideoTarget) error {
 		if err != nil {
 			return fmt.Errorf("desktop window for %s: %w", t.Path, err)
 		}
+		p := newVideoPlayer(t, hwnd)
 		sessionMu.Lock()
-		sessionHwnds = append(sessionHwnds, hwnd)
+		sessionPlayers = append(sessionPlayers, p)
 		sessionMu.Unlock()
 
-		go fadeInWindow(hwnd)
-		go spawnMpv(t.Path, hwnd, stop)
+		go p.run(stop)
 	}
 
 	RunMessageLoop()
@@ -263,23 +254,6 @@ func VideoMidSec(path string) float64 {
 	return f / 2
 }
 
-// fadeInWindow animates the desktop window from fully transparent to fully
-// opaque over ~600 ms. Only effective when WS_EX_LAYERED is set (Case B).
-func fadeInWindow(hwnd uintptr) {
-	exStyle, _, _ := getWindowLongPtrW.Call(hwnd, gwlpExStyle)
-	if exStyle&wsExLayered == 0 {
-		return
-	}
-	const steps = 60
-	const delay = 10 * time.Millisecond // 600 ms total
-	for i := 0; i <= steps; i++ {
-		setLayeredWindowAttributesW.Call(hwnd, 0, uintptr(255*i/steps), lwaAlpha)
-		if i < steps {
-			time.Sleep(delay)
-		}
-	}
-}
-
 // ── Internal ──────────────────────────────────────────────────────────────────
 
 // classifyMpvExit interprets an mpv process exit error against mpv's documented
@@ -303,98 +277,5 @@ func classifyMpvExit(err error) (code int, msg string, recoverable bool) {
 		return 2, "mpv could not play the file — corrupt, unsupported, or missing", false
 	default:
 		return ee.ExitCode(), "mpv exited unexpectedly", true
-	}
-}
-
-// spawnMpv runs mpv in a loop (crash-recovery). Exits cleanly when stop is
-// closed (typically from stopSession → cmd.Process.Kill → cmd.Run returns).
-func spawnMpv(videoPath string, hwnd uintptr, stop <-chan struct{}) {
-	wid := strconv.FormatUint(uint64(hwnd), 10)
-	pipe := mpvPipeName(hwnd)
-
-	sessionMu.Lock()
-	sessionPipes = append(sessionPipes, pipe)
-	extra := append([]string(nil), extraMpvArgs...)
-	sessionMu.Unlock()
-
-	// mpv runs with --no-terminal and therefore prints nothing to stderr, so a
-	// bad file would otherwise loop forever exiting with status 2 and no reason.
-	// Validate once up front and bail with a clear, actionable message instead.
-	if !IsPlayableVideo(videoPath) {
-		log.Printf("mpv: skipping %q — not a playable video (corrupt, zero-byte, or missing); re-encode required", videoPath)
-		return
-	}
-
-	for {
-		select {
-		case <-stop:
-			return
-		default:
-		}
-
-		mpvArgs := []string{
-			"--wid=" + wid,
-			"--loop=inf",
-			"--no-border",
-			"--no-osc",
-			"--no-terminal",
-			"--keepaspect=no",
-			"--hwdec=auto",
-			"--input-ipc-server=" + pipe,
-		}
-		mpvArgs = append(mpvArgs, extra...)
-		mpvArgs = append(mpvArgs, videoPath)
-		cmd := exec.Command("mpv", mpvArgs...)
-		ConfigureBackgroundCommand(cmd)
-
-		// Capture mpv stderr so we can log the reason for any unexpected exit.
-		var stderrBuf bytes.Buffer
-		cmd.Stderr = &stderrBuf
-
-		sessionMu.Lock()
-		sessionCmds = append(sessionCmds, cmd)
-		sessionMu.Unlock()
-
-		runErr := cmd.Run()
-
-		// Remove from tracking list as soon as the process has exited.
-		sessionMu.Lock()
-		for i, c := range sessionCmds {
-			if c == cmd {
-				sessionCmds = append(sessionCmds[:i], sessionCmds[i+1:]...)
-				break
-			}
-		}
-		sessionMu.Unlock()
-
-		// A stop request kills mpv (exit status 1 on Windows). Check stop before
-		// classifying so a normal teardown does not log a spurious failure.
-		select {
-		case <-stop:
-			return
-		default:
-		}
-
-		if runErr == nil {
-			return // clean exit (e.g. mpv quit) — nothing to recover
-		}
-
-		code, msg, recoverable := classifyMpvExit(runErr)
-		if stderr := strings.TrimSpace(stderrBuf.String()); stderr != "" {
-			log.Printf("mpv exited (code %d): %s\n%s", code, msg, stderr)
-		} else {
-			log.Printf("mpv exited (code %d): %s", code, msg)
-		}
-		if !recoverable {
-			return
-		}
-
-		// Brief pause before restarting to avoid a tight CPU-spinning loop on
-		// repeated transient crashes (e.g. renderer hiccup).
-		select {
-		case <-stop:
-			return
-		case <-time.After(time.Second):
-		}
 	}
 }
