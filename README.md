@@ -110,7 +110,7 @@ livepaper --clean
 | Tray workspace     | Assign, preview, pause, and restore wallpapers from the Wails desktop UI                    |
 | Library            | Recently applied wallpapers, kept locally on this machine                                   |
 | Global hotkeys     | Next, previous, play/pause, and open the workspace from anywhere                            |
-| Power aware        | Optionally pause live wallpapers on battery saver or behind a fullscreen app                |
+| Power aware        | Pause on battery saver, behind a fullscreen app, or per monitor while windows cover it      |
 | CLI automation     | Apply wallpapers directly from scripts without opening the tray workspace                   |
 | Offline            | No account, telemetry, or network access; media tools ship with the installer               |
 

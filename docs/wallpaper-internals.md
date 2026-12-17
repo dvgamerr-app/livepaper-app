@@ -41,7 +41,16 @@
 
 - preprocess video
 - extract mid-frame สำหรับ static fallback
-- เปิด ffmpeg หรือ mpv workflow สำหรับ live wallpaper playback
+- เก็บ session ปัจจุบันและ teardown ก่อนเริ่ม session ใหม่
+
+### `internal/wallpaper/player.go`
+
+- `VideoPlayer` = desktop window + mpv process หนึ่งชุดต่อจอ ดูแล crash recovery, `Suspend`/`Resume`, และ fade-in เมื่อ mpv มีภาพแล้ว
+
+### `internal/wallpaper/occlusion.go`
+
+- `OpaqueWindows()` เก็บขอบเขตหน้าต่างทึบที่มองเห็นจริง (ข้าม cloaked, minimized, click-through, โปร่งใส, shell)
+- `VideoPlayer.HiddenBy()` ถือว่าจอถูกบังเมื่อหน้าต่างรวมกันบัง work area ตั้งแต่ 95%
 
 ## Desktop Embedding Model
 
@@ -116,6 +125,22 @@ rawY = normalizedY + vdMinY
 6. embed player หรือ frame output ลง shell layer
 7. loop จน process ถูก stop
 
+## Playback Resource Policy
+
+watcher ใน `cmd/livepaper/watchers_windows.go` ทำงานทุก 500 ms และตัดสินใจแยกรายจอ:
+
+<!-- prettier-ignore -->
+| สถานะของจอ         | ผล                                                                              |
+| ------------------ | ------------------------------------------------------------------------------- |
+| มองเห็น            | เล่นปกติ                                                                        |
+| ถูกบัง < 30 วินาที | pause mpv (CPU/GPU ของ mpv เป็น 0, RAM/VRAM ยังอยู่)                            |
+| ถูกบัง ≥ 30 วินาที | `Suspend`: ปิด mpv และซ่อน window คืน RAM/VRAM ทั้งหมด                          |
+| กลับมามองเห็น      | `Resume`: เปิด mpv ใหม่ (ราว 0.4 วินาทีถึงมีภาพ) แล้ว fade จาก static wallpaper |
+
+ผลวัดก่อน/หลังและวิธีที่ลองแล้วไม่คุ้มอยู่ใน [`live-wallpaper-performance.md`](live-wallpaper-performance.md).
+
+HEVC ใช้เฉพาะเมื่อ hardware encoder สร้างไฟล์สำเร็จ (fallback: H.264 hardware → libx264) เพราะการ decode HEVC ด้วย CPU แพงกว่า H.264 (36% เทียบกับ 26% ของหนึ่ง core).
+
 ## Tray App Flow
 
 1. Wails app เริ่มจาก `cmd/livepaper/tray.go`
@@ -135,6 +160,8 @@ rawY = normalizedY + vdMinY
 - manual verification ต้องรันบนเครื่อง Windows จริง โดยเฉพาะกรณีหลายจอ
 
 ## Known Mistakes
+
+- 2026-11-05: Inspection guessed nonexistent paths `internal/wallpaper/paths.go` and `public/scripts/displays.js`; list files first. A wildcard `internal/wallpaper/cache*` passed to rg also failed on Windows; pass the directory instead. PowerShell returned before mpv finished creating its log; wait for the process before reading the log.
 
 อ่านก่อนแก้ `desktop.go` หรือ `video.go` และบันทึก mistake ใหม่ไว้ที่นี่ทันทีเมื่อทดลองอะไรแล้วผิดพลาด
 
@@ -168,6 +195,13 @@ rawY = normalizedY + vdMinY
 - บน Windows `cmd.Process.Kill()` ทำให้ process ออก exit code `1`; ใน `spawnMpv` ต้องเช็ค stop channel ก่อน classify exit ไม่งั้น teardown ปกติจะ log error หลอก
 - `IsPlayableVideo` ต้องยอมให้ผ่าน (return true) เมื่อหา `ffprobe` ไม่เจอ (`exec.ErrNotFound`) มิฉะนั้น setup ที่ไม่มี ffprobe จะ reject cache ที่ดีทุกไฟล์
 
+- `foregroundFullscreen()` เคยมองหน้าต่าง `LivepaperWindow` ของเราเองเป็นเกม fullscreen เพราะมันได้ foreground ตอนถูกสร้าง ทำให้วิดีโอ pause ทันทีหลัง apply จนกว่าจะคลิกหน้าต่างอื่น; class นี้ต้องอยู่ใน `shellClasses`
+- อย่าเทียบการใช้ GPU ด้วย `Utilization Percentage` ตรง ๆ: clock เปลี่ยนตามงานอื่นในเครื่อง (210–1770 MHz) ทำให้ config เดียวกันอ่านได้ 13% หรือ 26%; ต้องคูณ clock ณ เวลานั้นก่อนเทียบ
+- ปรับ mpv flags แล้วไม่คุ้ม (ลดได้ต่ำกว่า 40% ทุกตัว อย่าลองซ้ำ): `--profile=fast` (3D −22%), `--hwdec-extra-frames=1` + `--swapchain-depth=1` (VRAM −23%), `--load-scripts=no`, `--no-audio`, demuxer cache เล็กลง, `--d3d11va-zero-copy`, `--vo=gpu`; `--hwdec=nvdec` ใช้ CPU มากขึ้นหลายเท่าเพราะตกไป software decode
+- ถ้า `Suspend` ตามด้วย `Resume` ก่อนที่ `run()` จะเห็นว่า mpv จบ การเช็กแค่ "ยัง suspended อยู่ไหม" จะตีความ exit code 1 จาก `Kill` เป็น error ถาวรแล้วเลิกเล่น; ต้องจำไว้ว่า process นั้นถูก `Suspend` ปิดเอง (`ended`)
+- PDH counter set `Process V2` ไม่มี `ID Process`; instance name เป็น `name:pid` อยู่แล้ว
+- test ที่รัน `encOnce.Do(func() {})` แล้วแทน `encSet` ทำให้ test อื่นใน process เดียวกันไม่ได้ probe encoder จริง; รัน test ที่ต้องใช้ encoder จริงแยกด้วย `-run 'Name$'`
+
 ### Image / EXIF
 
 - `Warning: Could not extract EXIF data: exif: failed to find exif intro marker` ที่เด้งทุกครั้งตอน apply **ไม่ใช่** error ของ `background.jpg` — มันมาจาก `getOrientation()` ที่อ่าน EXIF ของ **source image ที่ผู้ใช้เลือก** ใน `LoadAndResizeImage`. `background.jpg` (composite output ของ `SaveImageAs`) ไม่เคยถูกอ่าน EXIF กลับ ดังนั้นการเขียน EXIF ลง background.jpg ไม่ช่วยอะไร
@@ -175,6 +209,7 @@ rawY = normalizedY + vdMinY
 
 ### Local Agent Environment
 
+- ตาราง Markdown ที่มีสระ/วรรณยุกต์ไทยผ่าน `bun run format` แต่ตก `qlty check` (หรือกลับกัน) เพราะ prettier บน Bun กับ Node นับความกว้างไม่เท่ากัน; ใส่ `<!-- prettier-ignore -->` เหนือตาราง
 - ใช้ PowerShell-native shell flow ใน repo นี้ทำให้เจอ quoting/error ง่ายโดยไม่จำเป็น
 - เรียก `nu.exe` หรือ `pwsh.exe` โดยไม่ quote path จะพังที่ `C:\\Program`
 - ตั้ง `exec_command.shell` เป็น `nu.exe` ตรง ๆ ใน environment นี้ไม่ expose Nu builtins
