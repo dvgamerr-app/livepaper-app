@@ -23,6 +23,7 @@ SetCompressor /SOLID lzma
 ; MUI setup
 ;-----------------------------------------------------------------
 !include "MUI2.nsh"
+!include "FileFunc.nsh"
 
 !define MUI_ICON             "..\public\icon.ico"
 !define MUI_UNICON           "..\public\icon.ico"
@@ -70,8 +71,17 @@ Section "Install" SEC_MAIN
   ; Older releases shipped an online dependency installer here; drop it on upgrade.
   RMDir /r "${APP_BIN_DIR}\scripts"
   ; Legacy wallpapers downloaded by older online builds sit as extensionless
-  ; files directly in data\; keep the data\thumbnail cache sub-folder.
-  Delete "${APP_BIN_DIR}\data\*.*"
+  ; files directly in data\; keep encoded videos, background.jpg and thumbnails.
+  FindFirst $0 $1 "${APP_BIN_DIR}\data\*.*"
+  ${DoWhile} $1 != ""
+    ${GetFileExt} "$1" $2
+    ${If} $2 == ""
+    ${AndIfNot} ${FileExists} "${APP_BIN_DIR}\data\$1\*.*"
+      Delete "${APP_BIN_DIR}\data\$1"
+    ${EndIf}
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
 
   ; Explicit offline payload: the app plus the media tools bundled at build time
   ; by scripts\bundle-media-tools.ps1. makensis fails if any of them is missing,

@@ -79,7 +79,7 @@ var (
 func availableEncoders() map[string]bool {
 	encOnce.Do(func() {
 		encSet = map[string]bool{}
-		cmd := exec.Command("ffmpeg", "-hide_banner", "-encoders")
+		cmd := exec.Command(wp.MediaTool("ffmpeg"), "-hide_banner", "-encoders")
 		wp.ConfigureBackgroundCommand(cmd)
 		out, err := cmd.Output()
 		if err != nil {
@@ -423,13 +423,6 @@ func generateThumbnail(filePath string, boxW, boxH int) string {
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data)
 }
 
-// cacheKey hashes a source path (and optional discriminators) into a collision-
-// free cache filename. Delegates to wp.CacheKey so the tray and CLI encode paths
-// produce identical cache filenames and share results.
-func cacheKey(parts ...string) string {
-	return wp.CacheKey(parts...)
-}
-
 // thumbnailCacheDir returns the persistent thumbnail cache beside the running
 // executable: <exe-dir>/data/thumbnail.
 func thumbnailCacheDir() (string, error) {
@@ -444,15 +437,17 @@ func thumbnailCacheDir() (string, error) {
 	return dir, nil
 }
 
-// thumbCachePath derives the on-disk cache location for a thumbnail. The key
-// folds in the source path and bounding box; mtime is validated on read so a
-// re-encoded source invalidates the cache.
+// thumbCachePath keeps each preview size separate for the current source.
 func thumbCachePath(filePath string, boxW, boxH int) string {
 	dir, err := thumbnailCacheDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(dir, cacheKey(filePath, fmt.Sprintf("%dx%d", boxW, boxH))+".jpg")
+	key, err := wp.SourceCacheKey(filePath)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, fmt.Sprintf("%s_%dx%d.jpg", key, boxW, boxH))
 }
 
 // readThumbCache returns cached thumbnail bytes when the cache file exists and
@@ -497,7 +492,7 @@ func imageThumbnailBytes(filePath string, boxW, boxH int) []byte {
 
 func videoThumbnailBytes(filePath string, boxW, boxH int) []byte {
 	seekSec := wp.VideoMidSec(filePath)
-	cmd := exec.Command("ffmpeg",
+	cmd := exec.Command(wp.MediaTool("ffmpeg"),
 		"-ss", fmt.Sprintf("%.3f", seekSec),
 		"-i", filePath,
 		"-vf", fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease", boxW, boxH),
@@ -557,7 +552,11 @@ func buildAnimatedThumbnail(filePath string) []byte {
 	if err != nil {
 		return nil
 	}
-	outGif := filepath.Join(thumbDir, cacheKey(filePath)+"_preview.gif")
+	key, err := wp.SourceCacheKey(filePath)
+	if err != nil {
+		return nil
+	}
+	outGif := filepath.Join(thumbDir, key+"_preview.gif")
 
 	lock := gifLock(outGif)
 	lock.Lock()
@@ -571,7 +570,7 @@ func buildAnimatedThumbnail(filePath string) []byte {
 	seekSec := wp.VideoMidSec(filePath)
 	// Single-pass palette GIF: split → palettegen + paletteuse
 	filter := "fps=10,scale=320:-2:force_original_aspect_ratio=decrease,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse"
-	cmd := exec.Command("ffmpeg",
+	cmd := exec.Command(wp.MediaTool("ffmpeg"),
 		"-ss", fmt.Sprintf("%.3f", seekSec),
 		"-i", filePath,
 		"-t", "2.5",
@@ -624,7 +623,7 @@ func (s *AppService) runEncode(filePath, out string, durationUs int64, vf string
 }
 
 func (s *AppService) encodeOnce(filePath string, ffArgs []string, durationUs int64) error {
-	cmd := exec.Command("ffmpeg", ffArgs...)
+	cmd := exec.Command(wp.MediaTool("ffmpeg"), ffArgs...)
 	wp.ConfigureBackgroundCommand(cmd)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -668,8 +667,10 @@ func (s *AppService) PreprocessVideo(filePath string, w, h int) (string, error) 
 	if err := os.MkdirAll(tmpDir, 0755); err != nil {
 		return "", err
 	}
-	// "_v2" keeps H.264 files cached by older versions from being reused.
-	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d_v2.mp4", cacheKey(filePath), w, h))
+	out, err := wp.VideoCachePath(filePath, w, h, "video")
+	if err != nil {
+		return "", err
+	}
 
 	if _, err := os.Stat(out); err == nil {
 		if wp.IsPlayableVideo(out) {
@@ -708,7 +709,10 @@ func (s *AppService) preprocessGIF(filePath string) (string, error) {
 		return "", err
 	}
 
-	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d_gif_v2.mp4", cacheKey(filePath), cfg.Width, cfg.Height))
+	out, err := wp.VideoCachePath(filePath, cfg.Width, cfg.Height, "gif")
+	if err != nil {
+		return "", err
+	}
 
 	if _, err := os.Stat(out); err == nil {
 		if wp.IsPlayableVideo(out) {
@@ -733,7 +737,7 @@ func (s *AppService) preprocessGIF(filePath string) (string, error) {
 }
 
 func getVideoDurationUs(filePath string) int64 {
-	cmd := exec.Command("ffprobe",
+	cmd := exec.Command(wp.MediaTool("ffprobe"),
 		"-v", "quiet",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
@@ -751,50 +755,10 @@ func getVideoDurationUs(filePath string) int64 {
 	return int64(f * 1e6)
 }
 
-// addDependencySearchPath prepends dir to PATH once so exec.LookPath finds the
-// ffmpeg/ffprobe/mpv binaries bundled beside livepaper.exe.
-func addDependencySearchPath(dir string) {
-	if dir == "" {
-		return
-	}
-	dir = filepath.Clean(dir)
-	current := os.Getenv("PATH")
-	for _, entry := range filepath.SplitList(current) {
-		if strings.EqualFold(filepath.Clean(entry), dir) {
-			return
-		}
-	}
-	if current == "" {
-		_ = os.Setenv("PATH", dir)
-		return
-	}
-	_ = os.Setenv("PATH", dir+string(os.PathListSeparator)+current)
-}
-
-// addBundledToolsSearchPath makes the tools bundled beside livepaper.exe win
-// over any copies on the user's PATH for every later exec.Command.
-func addBundledToolsSearchPath() {
-	if exe, err := os.Executable(); err == nil {
-		addDependencySearchPath(filepath.Dir(exe))
-	}
-}
-
-// CheckDependencies reports whether the media tools are available, looking
-// beside the executable first (main prepends it to PATH) and then on PATH.
+// CheckDependencies uses the same lookup as encoding and playback.
 func (s *AppService) CheckDependencies() map[string]bool {
-	var exeDir string
-	if exe, err := os.Executable(); err == nil {
-		exeDir = filepath.Dir(exe)
-	}
 	check := func(cmd string) bool {
-		// The app directory is authoritative: the installer puts the tools
-		// beside livepaper.exe, so look there before consulting PATH.
-		if exeDir != "" {
-			if fi, err := os.Stat(filepath.Join(exeDir, cmd+".exe")); err == nil && !fi.IsDir() {
-				return true
-			}
-		}
-		_, err := exec.LookPath(cmd)
+		_, err := exec.LookPath(wp.MediaTool(cmd))
 		return err == nil
 	}
 	return map[string]bool{
@@ -888,8 +852,10 @@ func (s *AppService) ApplyWallpapers(assignments []WallpaperAssignment) error {
 	if len(vTargets) > 0 {
 		wp.SetExtraMpvArgs(mpvArgsFromSettings())
 		go func() {
-			if err := wp.RunVideoWallpapers(vTargets); err != nil {
+			report := func(msg string) { s.app.Event.Emit("video:error", msg) }
+			if err := wp.RunVideoWallpapers(vTargets, report); err != nil {
 				log.Printf("video wallpapers: %v", err)
+				report(err.Error())
 			}
 		}()
 	}

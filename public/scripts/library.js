@@ -44,14 +44,13 @@ export async function renderLibrary() {
 // ── Apply local entry to a monitor ────────────────────────────────────────────
 
 export async function applyLocalEntryToMonitor(m, entry) {
-  const isNonGifVideo = entry.isVideo && extOf(entry.filePath) !== 'gif'
-  let cached = entry.cachedPath || entry.filePath
-  if (isNonGifVideo && (entry.width !== m.width || entry.height !== m.height || !entry.width)) {
+  let cached = entry.filePath
+  if (entry.isVideo) {
     status('Encoding…')
     try {
       cached = await call('PreprocessVideo', entry.filePath, m.width, m.height)
-    } catch (_) {
-      status('Encoding cancelled.')
+    } catch (e) {
+      status(`Encoding failed: ${e?.message || e}`, 'error')
       return
     }
   }

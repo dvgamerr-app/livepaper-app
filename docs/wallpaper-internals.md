@@ -39,7 +39,8 @@
 
 ### `internal/wallpaper/video.go`
 
-- preprocess video
+- `SourceCacheKey` ใช้ absolute path, ขนาดไฟล์ และเวลาแก้ไขล่าสุดร่วมกันสำหรับวิดีโอและภาพตัวอย่าง ถ้าแทนที่ไฟล์โดยคงทั้งขนาดและเวลาเดิม ระบบจะตรวจไม่พบ
+- `VideoCachePath` แยกตามความละเอียด, รูปแบบการแปลง (`cli`, `video`, `gif`) และ `encodingVersion` ปรับเลขนี้เมื่อเปลี่ยนวิธีเข้ารหัสที่ต้องสร้างไฟล์ใหม่ การเปลี่ยนเวอร์ชันแอปอย่างเดียวไม่มีผล
 - extract mid-frame สำหรับ static fallback
 - เก็บ session ปัจจุบันและ teardown ก่อนเริ่ม session ใหม่
 
@@ -160,6 +161,22 @@ HEVC ใช้เฉพาะเมื่อ hardware encoder สร้างไ
 - manual verification ต้องรันบนเครื่อง Windows จริง โดยเฉพาะกรณีหลายจอ
 
 ## Known Mistakes
+
+- 2026-12-19: The previous installer staging folder had been removed. Check bin before assuming a prior payload is still present.
+
+- 2026-12-19: Combining installer verification with recursive staging cleanup again blocked the whole command. Verify the archive without any cleanup command.
+
+- 2026-12-19: A FileExists mock recognized only the video fixture, so dropMissingFiles pruned the test image. Include every source fixture when checking history counts.
+
+- 2026-12-19: The installed @lucide/astro package has no dist directory. Inspect its package exports before looking up icons.
+
+- 2026-12-19: The test shell's inherited environment did not reproduce the installed app's ErrDot. Set the conflicting PATH and Windows current-directory lookup policy explicitly in the disposable probe.
+
+- 2026-12-19: A fixed slice length cut off the NSIS FindClose handle in a disposable test. Extract through the complete line instead.
+
+- 2026-12-19: NSIS macro syntax inside an interpolated Bun string triggered a JS ReferenceError. Patch NSIS literals directly.
+
+- 2026-12-19: A nested JS template expanded CRLF escapes before Bun parsed the editing script. Use a raw outer template for embedded scripts.
 
 - 2026-11-05: Inspection guessed nonexistent paths `internal/wallpaper/paths.go` and `public/scripts/displays.js`; list files first. A wildcard `internal/wallpaper/cache*` passed to rg also failed on Windows; pass the directory instead. PowerShell returned before mpv finished creating its log; wait for the process before reading the log.
 

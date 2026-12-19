@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestIsVideoFile(t *testing.T) {
@@ -287,10 +288,19 @@ func TestPreprocessVideo_ValidCacheHit(t *testing.T) {
 	}
 
 	const w, h, base = 320, 240, "cachetest_valid"
-	// src does NOT exist: a cache miss would force an encode that fails, so a
-	// successful no-error return proves the valid cache was reused.
+	// An undecodable source makes a cache miss observable as an ffmpeg error.
 	srcPath := filepath.Join(t.TempDir(), base+".mp4")
-	cachedPath := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d.mp4", CacheKey(srcPath), w, h))
+	if err := os.WriteFile(srcPath, []byte("invalid"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1700000000, 0)
+	if err := os.Chtimes(srcPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	cachedPath, err := VideoCachePath(srcPath, w, h, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
 	makeTestVideo(t, cachedPath, w, h)
 	t.Cleanup(func() { os.Remove(cachedPath) })
 
@@ -300,6 +310,21 @@ func TestPreprocessVideo_ValidCacheHit(t *testing.T) {
 	}
 	if out != cachedPath {
 		t.Errorf("PreprocessVideo() = %q, want %q", out, cachedPath)
+	}
+	if err := os.Chtimes(srcPath, stamp, stamp.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreprocessVideo(srcPath, w, h); err == nil {
+		t.Error("reused cache after modification time changed")
+	}
+	if err := os.WriteFile(srcPath, []byte("larger invalid file"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(srcPath, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PreprocessVideo(srcPath, w, h); err == nil {
+		t.Error("reused cache after size changed with original timestamp")
 	}
 }
 
@@ -313,16 +338,22 @@ func TestPreprocessVideo_StaleCacheRejected(t *testing.T) {
 	}
 
 	const w, h, base = 320, 240, "cachetest_stale"
-	// src missing → a re-encode (which a stale cache must trigger) fails.
+	// An invalid source forces the re-encode to fail.
 	srcPath := filepath.Join(t.TempDir(), base+".mp4")
-	cachedPath := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d.mp4", CacheKey(srcPath), w, h))
+	if err := os.WriteFile(srcPath, []byte("invalid"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cachedPath, err := VideoCachePath(srcPath, w, h, "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Corrupt cache (no moov atom), as left by an interrupted encode.
 	if err := os.WriteFile(cachedPath, []byte("corrupt not a video"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Remove(cachedPath) })
 
-	_, err := PreprocessVideo(srcPath, w, h)
+	_, err = PreprocessVideo(srcPath, w, h)
 	if err == nil {
 		t.Fatal("PreprocessVideo() reused stale cache, expected re-encode error")
 	}
@@ -332,8 +363,7 @@ func TestPreprocessVideo_StaleCacheRejected(t *testing.T) {
 }
 
 func TestPreprocessVideo_FFmpegError(t *testing.T) {
-	// Source file does not exist → ffmpeg will fail → must return an error.
-	// (The cache file also must not exist so we don't hit the cache branch.)
+	// A missing source cannot be matched to a cached encode.
 	src := filepath.Join(t.TempDir(), "definitely_missing.mp4")
 	_, err := PreprocessVideo(src, 640, 360)
 	if err == nil {

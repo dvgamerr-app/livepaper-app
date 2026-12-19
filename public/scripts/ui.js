@@ -1,6 +1,6 @@
 // UI helpers: status bar, view router, text utilities.
 
-import { lp } from '/scripts/store.js'
+import { call, lp } from '/scripts/store.js'
 
 const contentEl = document.getElementById('content')
 const applyBtn = document.getElementById('apply-btn')
@@ -16,6 +16,14 @@ export { contentEl, applyBtn, resetBtn, discardBtn }
 // ── Status bar ────────────────────────────────────────────────────────────────
 
 export function status(msg, type, clearAfter) {
+  if (type === 'error') {
+    const dialog = document.getElementById('error-dialog')
+    document.getElementById('error-message').textContent = msg
+    if (!dialog.open) {
+      dialog.showModal()
+      call('WindowShow').catch((err) => console.error('Could not show error dialog', err))
+    }
+  }
   statusEl.textContent = msg || 'Running'
   statusEl.className = 'status' + (type ? ` ${type}` : '')
   if (dotEl) {

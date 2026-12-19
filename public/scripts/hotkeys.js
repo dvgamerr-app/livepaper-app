@@ -15,13 +15,13 @@ async function cycleGallery(dir) {
   const entry = items[lp.galleryCursor]
   const target = lp.monitors.find((m) => m.primary) || lp.monitors[0]
   if (!target || !entry) return
-  status('Applying…')
   try {
-    let cached = entry.cachedPath || entry.filePath
-    const isNonGifVideo = entry.isVideo && lp.fn.extOf?.(entry.filePath) !== 'gif'
-    if (isNonGifVideo && (entry.width !== target.width || entry.height !== target.height)) {
+    let cached = entry.filePath
+    if (entry.isVideo) {
+      status('Encoding…')
       cached = await call('PreprocessVideo', entry.filePath, target.width, target.height)
     }
+    status('Applying…')
     await call('ApplyWallpapers', [{ monitorIndex: target.index, filePath: cached }])
     lp.state[target.index] = {
       filePath: entry.filePath,

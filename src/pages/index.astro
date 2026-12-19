@@ -25,6 +25,29 @@ import MonitorPickerModal from '../components/MonitorPickerModal.astro'
   </div>
 
   <MonitorPickerModal />
+  <dialog
+    id="error-dialog"
+    role="alertdialog"
+    aria-labelledby="error-title"
+    aria-describedby="error-message"
+    class="wails-no-drag border-lp-border-strong text-lp-text m-auto w-[420px] rounded-xl border bg-[#18181b] shadow-2xl backdrop:bg-black/60"
+  >
+    <h2 id="error-title" class="text-lp-danger px-5 pt-5 text-sm font-semibold">
+      Live Paper error
+    </h2>
+    <p
+      id="error-message"
+      class="max-h-[50vh] overflow-auto px-5 pt-2 pb-5 leading-relaxed wrap-anywhere whitespace-pre-wrap select-text"
+    >
+    </p>
+    <form method="dialog" class="border-lp-border flex justify-end border-t px-5 py-3">
+      <button
+        type="submit"
+        class="cursor-pointer rounded-md bg-blue-600 px-5 py-2 font-semibold text-white hover:bg-blue-500 focus-visible:outline-2 focus-visible:outline-offset-2"
+        >OK</button
+      >
+    </form>
+  </dialog>
 </Layout>
 
 <script type="module" is:inline>

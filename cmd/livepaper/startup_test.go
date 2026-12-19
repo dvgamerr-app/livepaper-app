@@ -4,8 +4,11 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+
+	wp "github.com/dvgamerr/go-livepaper/internal/wallpaper"
 )
 
 func TestApplyLaunchAtLogin_Enable(t *testing.T) {
@@ -62,34 +65,33 @@ func TestCheckDependencies(t *testing.T) {
 	// the tools installed.
 }
 
-func TestAddDependencySearchPathPrependsOnce(t *testing.T) {
-	existing := filepath.Join(t.TempDir(), "existing")
-	dependencyDir := filepath.Join(t.TempDir(), "dependencies")
-	t.Setenv("PATH", existing)
-
-	addDependencySearchPath(dependencyDir)
-	addDependencySearchPath(dependencyDir)
-	entries := filepath.SplitList(os.Getenv("PATH"))
-	if len(entries) != 2 {
-		t.Fatalf("PATH entries = %v, want two entries", entries)
-	}
-	if entries[0] != dependencyDir || entries[1] != existing {
-		t.Errorf("PATH entries = %v, want [%q %q]", entries, dependencyDir, existing)
-	}
-}
-
-func TestAddBundledToolsSearchPathPrependsExecutableDirectory(t *testing.T) {
+func TestMediaToolLookup(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
-		t.Fatalf("os.Executable() error = %v", err)
+		t.Fatal(err)
 	}
-	existing := filepath.Join(t.TempDir(), "existing")
-	t.Setenv("PATH", existing)
-
-	addBundledToolsSearchPath()
-	entries := filepath.SplitList(os.Getenv("PATH"))
-	if len(entries) != 2 || entries[0] != filepath.Dir(exe) || entries[1] != existing {
-		t.Errorf("PATH entries = %v, want [%q %q]", entries, filepath.Dir(exe), existing)
+	dir := filepath.Dir(exe)
+	other := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("PATH", other+string(os.PathListSeparator)+dir)
+	const name = "livepaper-test-tool"
+	for _, folder := range []string{other, dir} {
+		want := filepath.Join(folder, name+".exe")
+		f, err := os.OpenFile(want, os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Remove(want); err != nil {
+				t.Error(err)
+			}
+		})
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := exec.LookPath(wp.MediaTool(name)); err != nil || got != want {
+			t.Fatalf("media tool = %q, %v, want %q", got, err, want)
+		}
 	}
 }
 
