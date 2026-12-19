@@ -94,6 +94,16 @@ export async function dropMissingFiles(items) {
   return items.filter((_, i) => exists[i])
 }
 
+export async function deleteRecent(id) {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_RECENT, 'readwrite')
+    tx.objectStore(STORE_RECENT).delete(id)
+    tx.oncomplete = () => resolve()
+    tx.onabort = () => reject(tx.error)
+  })
+}
+
 export async function clearRecentHistory() {
   const db = await openDB()
   return new Promise((resolve, reject) => {

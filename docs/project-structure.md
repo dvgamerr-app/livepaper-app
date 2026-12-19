@@ -68,7 +68,7 @@
 - `scripts/bundle-media-tools.ps1` ดาวน์โหลด `ffmpeg.exe` + `ffprobe.exe` (BtbN/FFmpeg-Builds win64 GPL) และ `mpv.exe` (shinchiro/mpv-winbuild-cmake x86_64) ลง `bin/` ตอน build เท่านั้น พร้อม copy license files และ source note ลง `bin/licenses`
 - bundler นับว่ามี tool แล้วจากไฟล์ใน output directory เท่านั้น (ไม่ดู `PATH` ของเครื่อง build) และ exit non-zero ถ้าขาดไฟล์ใด
 - `scripts/installer.bat` และ release workflow รัน bundler ก่อน `makensis`; NSIS script package ไฟล์แบบระบุชื่อชัดเจน จึงไม่ ship `bin/scripts`, `bin/data`, หรือ setup exe เก่า
-- runtime: `main()` เรียก `addBundledToolsSearchPath()` ตอน startup (ทั้ง CLI และ tray) เพื่อเติม directory ของ `livepaper.exe` ไว้หน้า `PATH` ของ process แล้ว `exec.LookPath` จึงเจอ tools ที่ bundle มาก่อน; ถ้าไม่มีข้าง exe จะ fallback ไปใช้ `PATH` ของเครื่อง
+- runtime: `wallpaper.MediaTool()` resolves bundled tools beside `livepaper.exe` by absolute path for CLI and tray, falling back to the tool name on `PATH` when absent.
 - dev mode proxy ไป Astro dev server ที่ `localhost` เท่านั้น
 
 ## Runtime Modes

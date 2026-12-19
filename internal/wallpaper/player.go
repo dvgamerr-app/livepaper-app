@@ -103,7 +103,7 @@ func (p *VideoPlayer) start(stop <-chan struct{}, stderr *bytes.Buffer) (cmd *ex
 		"--input-ipc-server=" + p.pipe,
 	}
 	args = append(args, extraMpvArgs...)
-	cmd = exec.Command("mpv", append(args, p.path)...)
+	cmd = exec.Command(MediaTool("mpv"), append(args, p.path)...)
 	ConfigureBackgroundCommand(cmd)
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
@@ -115,12 +115,15 @@ func (p *VideoPlayer) start(stop <-chan struct{}, stderr *bytes.Buffer) (cmd *ex
 }
 
 // run keeps mpv playing (crash recovery, suspend/resume) until stop is closed.
-func (p *VideoPlayer) run(stop <-chan struct{}) {
+func (p *VideoPlayer) run(stop <-chan struct{}, onError func(string)) {
 	// mpv runs with --no-terminal and therefore prints nothing to stderr, so a
 	// bad file would otherwise loop forever exiting with status 2 and no reason.
 	// Validate once up front and bail with a clear, actionable message instead.
 	if !IsPlayableVideo(p.path) {
 		log.Printf("mpv: skipping %q — not a playable video (corrupt, zero-byte, or missing); re-encode required", p.path)
+		if onError != nil {
+			onError("The wallpaper video is missing or damaged. Select the original file again.")
+		}
 		return
 	}
 
@@ -172,6 +175,9 @@ func (p *VideoPlayer) run(stop <-chan struct{}) {
 			log.Printf("mpv exited (code %d): %s", code, msg)
 		}
 		if !recoverable {
+			if onError != nil {
+				onError(msg)
+			}
 			return
 		}
 

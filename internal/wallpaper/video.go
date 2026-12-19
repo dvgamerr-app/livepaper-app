@@ -18,12 +18,30 @@ import (
 	"sync"
 )
 
-// CacheKey returns a stable short hash used to name derived cache files
-// (encoded videos, GIF previews, thumbnails) so distinct sources never collide
-// on basename. Shared by the CLI and tray encode paths to keep cache hits.
-func CacheKey(parts ...string) string {
-	sum := sha1.Sum([]byte(strings.Join(parts, "|")))
-	return hex.EncodeToString(sum[:])
+// SourceCacheKey invalidates derived media when a file is replaced in place.
+func SourceCacheKey(src string) (string, error) {
+	path, err := filepath.Abs(src)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	sum := sha1.Sum([]byte(fmt.Sprintf("%s|%d|%d", path, info.Size(), info.ModTime().UnixNano())))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// Bump only when encoding settings or output compatibility change.
+const encodingVersion = 3
+
+func VideoCachePath(src string, w, h int, profile string) (string, error) {
+	key, err := SourceCacheKey(src)
+	if err != nil {
+		return "", fmt.Errorf("ffmpeg input: %w", err)
+	}
+	name := fmt.Sprintf("%s_%dx%d_%s_v%d.mp4", key, w, h, profile, encodingVersion)
+	return filepath.Join(CacheDir(), name), nil
 }
 
 var videoExts = map[string]bool{
@@ -81,7 +99,7 @@ func stopSession() {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-func RunVideoWallpapers(targets []VideoTarget) error {
+func RunVideoWallpapers(targets []VideoTarget, onError func(string)) error {
 	sessionMu.Lock()
 	stopSession()
 	stop := make(chan struct{})
@@ -98,7 +116,7 @@ func RunVideoWallpapers(targets []VideoTarget) error {
 		sessionPlayers = append(sessionPlayers, p)
 		sessionMu.Unlock()
 
-		go p.run(stop)
+		go p.run(stop, onError)
 	}
 
 	RunMessageLoop()
@@ -121,7 +139,10 @@ func PreprocessVideo(src string, w, h int) (string, error) {
 		return "", err
 	}
 
-	out := filepath.Join(tmpDir, fmt.Sprintf("%s_%dx%d.mp4", CacheKey(src), w, h))
+	out, err := VideoCachePath(src, w, h, "cli")
+	if err != nil {
+		return "", err
+	}
 
 	if _, err := os.Stat(out); err == nil {
 		if IsPlayableVideo(out) {
@@ -136,7 +157,7 @@ func PreprocessVideo(src string, w, h int) (string, error) {
 	}
 
 	log.Printf("transcoding %s → %dx%d ...", filepath.Base(src), w, h)
-	cmd := exec.Command("ffmpeg",
+	cmd := exec.Command(MediaTool("ffmpeg"),
 		"-i", src,
 		"-vf", fmt.Sprintf(
 			"scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d",
@@ -176,7 +197,7 @@ func IsPlayableVideo(path string) bool {
 	if err != nil || fi.Size() == 0 {
 		return false
 	}
-	cmd := exec.Command("ffprobe",
+	cmd := exec.Command(MediaTool("ffprobe"),
 		"-v", "error",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",
@@ -199,7 +220,7 @@ func IsPlayableVideo(path string) bool {
 func ExtractVideoFrame(path string, w, h int) (image.Image, error) {
 	seekSec := VideoMidSec(path)
 
-	cmd := exec.Command("ffmpeg",
+	cmd := exec.Command(MediaTool("ffmpeg"),
 		"-ss", fmt.Sprintf("%.3f", seekSec),
 		"-i", path,
 		"-vf", fmt.Sprintf(
@@ -236,7 +257,7 @@ func ExtractVideoFrame(path string, w, h int) (image.Image, error) {
 
 // VideoMidSec returns the timestamp (seconds) at the midpoint of the video.
 func VideoMidSec(path string) float64 {
-	cmd := exec.Command("ffprobe",
+	cmd := exec.Command(MediaTool("ffprobe"),
 		"-v", "quiet",
 		"-show_entries", "format=duration",
 		"-of", "default=noprint_wrappers=1:nokey=1",

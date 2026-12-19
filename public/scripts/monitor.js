@@ -125,47 +125,7 @@ function buildStage(layout) {
         return
       }
 
-      const isNonGifVideo = entry.isVideo && extOf(entry.filePath) !== 'gif'
-      const resolutionMismatch =
-        isNonGifVideo &&
-        (!entry.width || !entry.height || entry.width !== m.width || entry.height !== m.height)
-
-      if (resolutionMismatch) {
-        lp.state[m.index] = {
-          filePath: entry.filePath,
-          cachedPath: entry.filePath,
-          isVideo: true,
-          ready: false,
-          thumbnail: entry.thumbnail,
-        }
-        applyThumb(m.index, entry.thumbnail, entry.filePath, true)
-        lp.pendingChanges = true
-        refreshApply()
-        setEncoding(m.index, true, 0)
-        try {
-          const cached = await call('PreprocessVideo', entry.filePath, m.width, m.height)
-          lp.state[m.index].cachedPath = cached
-          lp.state[m.index].ready = true
-        } catch (_) {
-          cancelEncode(m.index)
-          status('Encoding cancelled.', '')
-          return
-        }
-        setEncoding(m.index, false, 100)
-        refreshApply()
-        return
-      }
-
-      lp.state[m.index] = {
-        filePath: entry.filePath,
-        cachedPath: entry.cachedPath || entry.filePath,
-        isVideo: entry.isVideo,
-        ready: true,
-        thumbnail: entry.thumbnail,
-      }
-      applyThumb(m.index, entry.thumbnail, entry.filePath, entry.isVideo)
-      lp.pendingChanges = true
-      refreshApply()
+      await assignMedia(m.index, m.width, m.height, entry)
     })
 
     const label = document.createElement('p')
@@ -312,9 +272,16 @@ export async function browse(idx, w, h) {
   status('')
   if (!filePath) return
 
-  const isVideo = await call('IsVideoFile', filePath)
-  const thumbnail = await call('GetMonitorThumbnail', filePath, w, h)
+  try {
+    const isVideo = await call('IsVideoFile', filePath)
+    const thumbnail = await call('GetMonitorThumbnail', filePath, w, h)
+    await assignMedia(idx, w, h, { filePath, isVideo, thumbnail })
+  } catch (e) {
+    status(`Could not load file: ${e?.message || e}`, 'error')
+  }
+}
 
+async function assignMedia(idx, w, h, { filePath, isVideo, thumbnail }) {
   lp.state[idx] = { filePath, cachedPath: filePath, isVideo, ready: !isVideo, thumbnail }
   applyThumb(idx, thumbnail, filePath, isVideo)
   lp.pendingChanges = true
@@ -339,6 +306,8 @@ export async function browse(idx, w, h) {
 }
 
 // ── Progress events from Go ───────────────────────────────────────────────────
+
+onEvent('video:error', (evt) => status(evt.data, 'error'))
 
 onEvent('video:progress', (evt) => {
   const d = evt?.data || {}
@@ -468,18 +437,20 @@ export async function restoreState() {
 
   for (const [idx, s] of Object.entries(saved)) {
     const i = parseInt(idx)
-    if (!lp.monitors.find((m) => m.index === i)) continue
-    const exists = await call('FileExists', s.filePath)
-    if (!exists) continue
-    const cachedPath = s.cachedPath || s.filePath
-    if (s.isVideo && !(await call('FileExists', cachedPath))) continue
     const mon = lp.monitors.find((m) => m.index === i)
-    const thumbnail = await call(
-      'GetMonitorThumbnail',
-      s.filePath,
-      mon?.width || 0,
-      mon?.height || 0
-    )
+    if (!mon) continue
+    let cachedPath = s.filePath
+    let thumbnail
+    try {
+      if (!(await call('FileExists', s.filePath))) continue
+      if (s.isVideo) {
+        cachedPath = await call('PreprocessVideo', s.filePath, mon.width, mon.height)
+      }
+      thumbnail = await call('GetMonitorThumbnail', s.filePath, mon.width, mon.height)
+    } catch (e) {
+      status(`Could not restore monitor ${i + 1}: ${e?.message || e}`, 'error')
+      continue
+    }
     lp.state[i] = { filePath: s.filePath, cachedPath, isVideo: s.isVideo, ready: true, thumbnail }
     applyThumb(i, thumbnail, s.filePath, s.isVideo)
   }
