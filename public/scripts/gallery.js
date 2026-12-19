@@ -1,8 +1,40 @@
 // Gallery strip: build cards, render strip, preview overlay.
 
 import { lp, call } from '/scripts/store.js'
-import { loadGalleryItems, pruneRecent } from '/scripts/db.js'
-import { extOf, escapeHtml } from '/scripts/ui.js'
+import { deleteRecent, loadGalleryItems, pruneRecent } from '/scripts/db.js'
+import { extOf, escapeHtml, status } from '/scripts/ui.js'
+
+export function deleteButton(entry, index) {
+  const button = document.getElementById('delete-button').content.firstElementChild.cloneNode(true)
+  const filename = entry.filePath.split(/[\\/]/).pop()
+  const size = entry.width && entry.height ? ` · ${entry.width}×${entry.height}` : ''
+  button.setAttribute('aria-label', `Delete ${filename}${size} from history`)
+  button.addEventListener('click', (event) => {
+    event.stopPropagation()
+    const dialog = document.getElementById('delete-dialog')
+    document.getElementById('delete-name').textContent = filename + size
+    dialog.returnValue = ''
+    dialog.onclose = async () => {
+      dialog.onclose = null
+      if (dialog.returnValue !== 'delete') return
+      const container = button.closest('#gallery-strip, #library-grid')
+      try {
+        await deleteRecent(entry.id)
+        await refreshGallery()
+        await lp.fn.renderLibrary(lp.galleryItems)
+        if (!container || !container.getClientRects().length) return
+        const buttons = container.querySelectorAll('.wallpaper-delete')
+        const next =
+          buttons[index] || buttons[index - 1] || document.querySelector('.nav-item.active')
+        next.focus()
+      } catch (err) {
+        status(`Could not remove wallpaper: ${err?.message || err}`, 'error')
+      }
+    }
+    dialog.showModal()
+  })
+  return button
+}
 
 // ── Gallery strip ─────────────────────────────────────────────────────────────
 
@@ -86,6 +118,7 @@ export function buildGalleryCard(entry, index) {
     if (isNonGifVideo && _gifUrl) imgEl.src = entry.thumbnail || ''
   })
 
+  card.appendChild(deleteButton(entry, index))
   card.addEventListener('click', () => openGalleryPreview(lp.galleryItems, index))
 
   return card

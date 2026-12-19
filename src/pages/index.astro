@@ -7,6 +7,7 @@ import DisplaysView from '../components/DisplaysView.astro'
 import SettingsView from '../components/SettingsView.astro'
 import LibraryView from '../components/LibraryView.astro'
 import MonitorPickerModal from '../components/MonitorPickerModal.astro'
+import { Trash } from '@lucide/astro'
 ---
 
 <Layout title="Live Paper">
@@ -25,6 +26,49 @@ import MonitorPickerModal from '../components/MonitorPickerModal.astro'
   </div>
 
   <MonitorPickerModal />
+  <template id="delete-button">
+    <button
+      type="button"
+      class="wallpaper-delete"
+      title="Delete from history"
+      aria-haspopup="dialog"
+    >
+      <Trash size={15} aria-hidden="true" />
+    </button>
+  </template>
+  <dialog
+    id="delete-dialog"
+    aria-labelledby="delete-title"
+    aria-describedby="delete-name delete-note"
+    class="wails-no-drag border-lp-border-strong text-lp-text m-auto w-[420px] rounded-xl border bg-[#18181b] shadow-2xl backdrop:bg-black/60"
+  >
+    <div class="p-5">
+      <h2 id="delete-title" class="flex items-center gap-2 text-sm font-semibold">
+        <Trash size={17} class="text-lp-danger" aria-hidden="true" /> Delete from history?
+      </h2>
+      <p
+        id="delete-name"
+        class="mt-3 max-h-24 overflow-auto rounded-md bg-white/5 px-3 py-2 text-xs wrap-anywhere"
+      >
+      </p>
+      <p id="delete-note" class="mt-3 text-xs leading-relaxed text-zinc-300">
+        This removes the entry from Recent Wallpaper and Library. Your original file and current
+        wallpaper stay unchanged.
+      </p>
+    </div>
+    <form method="dialog" class="border-lp-border flex justify-end gap-2 border-t px-5 py-3">
+      <button
+        value="cancel"
+        class="border-lp-border-strong cursor-pointer rounded-md border px-4 py-2 hover:bg-white/5"
+        >Cancel</button
+      >
+      <button
+        value="delete"
+        class="cursor-pointer rounded-md bg-red-700 px-4 py-2 font-semibold text-white hover:bg-red-600"
+        >Delete</button
+      >
+    </form>
+  </dialog>
   <dialog
     id="error-dialog"
     role="alertdialog"

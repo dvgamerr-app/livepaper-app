@@ -591,7 +591,8 @@
     opacity 0.2s;
   --wails-draggable: no-drag;
 }
-.gallery-strip-card:hover {
+.gallery-strip-card:hover,
+.gallery-strip-card:focus-within {
   border-color: var(--lp-accent);
   box-shadow: 0 8px 24px -8px rgba(47, 138, 239, 0.5);
   opacity: 1;
@@ -646,6 +647,41 @@
   padding: 2px 5px;
   border-radius: 3px;
   color: #fff;
+}
+.gallery-strip-card:is(:hover, :focus-within) .gc-badge {
+  opacity: 0;
+}
+.wallpaper-delete {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid rgb(255 255 255 / 25%);
+  border-radius: 7px;
+  background: rgb(10 10 12 / 85%);
+  color: white;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.15s,
+    background 0.15s;
+}
+:is(.gallery-strip-card, .lib-card):hover .wallpaper-delete,
+.wallpaper-delete:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.wallpaper-delete:hover,
+.wallpaper-delete:focus-visible {
+  background: #b91c1c;
+}
+.wallpaper-delete:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 1px;
 }
 .gc-badge.image {
   background: rgba(52, 211, 153, 0.9);

@@ -1,16 +1,17 @@
-// Library: local wallpaper grid (view only), monitor picker.
+// Library: local wallpaper grid, monitor picker.
 
 import { lp, call } from '/scripts/store.js'
 import { status, escapeHtml, extOf, showView } from '/scripts/ui.js'
 import { loadGalleryItems } from '/scripts/db.js'
+import { deleteButton } from '/scripts/gallery.js'
 
 // ── Render library grid ────────────────────────────────────────────────────────
 
-export async function renderLibrary() {
+export async function renderLibrary(items) {
   const grid = document.getElementById('library-grid')
   const countEl = document.getElementById('library-count')
   if (!grid) return
-  const items = await loadGalleryItems()
+  items ??= await loadGalleryItems()
   if (items.length === 0) {
     grid.innerHTML =
       '<div class="lib-empty">No wallpapers yet — apply one from Displays to add it here</div>'
@@ -34,6 +35,7 @@ export async function renderLibrary() {
       <div class="lib-card-overlay">
         <span class="lib-card-name">${escapeHtml(name)}</span>
       </div>`
+    card.appendChild(deleteButton(entry, index))
     card.addEventListener('click', () => lp.fn.openGalleryPreview?.(items, index))
     grid.appendChild(card)
   })
